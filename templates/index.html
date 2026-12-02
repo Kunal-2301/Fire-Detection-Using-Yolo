@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FireScan</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0a0c0f; color: #e8eaed; font-family: system-ui, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 16px; }
+  h1 { margin: 0 0 4px; font-size: 24px; }
+  p.sub { margin: 0 0 20px; color: #8b94a3; }
+  button, input { font: inherit; color: inherit; }
+  button {
+    background: #171b22; border: 1px solid #313846; border-radius: 8px;
+    padding: 9px 16px; cursor: pointer;
+  }
+  button.active { background: #e8eaed; color: #0a0c0f; }
+  .tabs, .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .controls { display: none; }
+  .controls.on { display: flex; }
+  input[type=text] {
+    flex: 1 1 260px; background: #111419; border: 1px solid #313846;
+    border-radius: 8px; padding: 9px 12px;
+  }
+  #banner {
+    padding: 14px; border-radius: 10px; text-align: center; font-weight: 700;
+    font-size: 20px; background: #171b22; margin-bottom: 12px;
+  }
+  #banner.fire  { background: #c62828; animation: blink 1s infinite; }
+  #banner.smoke { background: #b26a00; }
+  #banner.clear { background: #1b5e3b; }
+  @keyframes blink { 50% { opacity: .6; } }
+  .viewer {
+    min-height: 320px; display: grid; place-items: center; background: #111419;
+    border: 1px solid #232933; border-radius: 10px; overflow: hidden;
+  }
+  .viewer img { max-width: 100%; max-height: 70vh; display: block; }
+  #placeholder { color: #8b94a3; }
+  ul { color: #8b94a3; padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>FireScan</h1>
+  <p class="sub">Fire and smoke detection with YOLO</p>
+
+  <div class="tabs">
+    <button class="tab active" data-mode="image">Image</button>
+    <button class="tab" data-mode="webcam">Webcam</button>
+    <button class="tab" data-mode="stream">RTSP stream</button>
+  </div>
+
+  <div class="controls on" id="image">
+    <input type="file" id="file" accept="image/jpeg,image/png">
+  </div>
+  <div class="controls" id="webcam">
+    <button id="camBtn">Start camera</button>
+  </div>
+  <div class="controls" id="stream">
+    <input type="text" id="url" placeholder="rtsp://user:password@192.168.1.10:554/stream1">
+    <button id="streamBtn">Connect</button>
+  </div>
+
+  <div id="banner">Waiting for input</div>
+  <div class="viewer">
+    <span id="placeholder">Nothing to show yet</span>
+    <img id="output" alt="detection result" hidden>
+  </div>
+  <ul id="list"></ul>
+
+  <video id="video" playsinline muted hidden></video>
+  <canvas id="canvas" hidden></canvas>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const TEXT = { fire: "FIRE DETECTED", smoke: "SMOKE DETECTED", clear: "No fire or smoke" };
+
+  let mode = "image";
+  let camStream = null;   // webcam, when running
+  let session = 0;        // changes on every stop, so old replies are ignored
+  let pollTimer = null;   // RTSP status polling
+
+  // ---------- Show results ----------
+  function showResult(data) {
+    $("banner").className = data.status;
+    $("banner").textContent = TEXT[data.status];
+    $("list").innerHTML = "";
+    for (const d of data.detections) {
+      const li = document.createElement("li");
+      li.textContent = d.label + " - " + Math.round(d.confidence * 100) + "%";
+      $("list").appendChild(li);
+    }
+  }
+
+  function showImage(src) {
+    $("output").src = src;
+    $("output").hidden = false;
+    $("placeholder").hidden = true;
+  }
+
+  function showMessage(text) {
+    $("banner").className = "";
+    $("banner").textContent = text;
+  }
+
+  function reset() {
+    session++;
+    stopCamera();
+    stopStream();
+    $("output").removeAttribute("src");
+    $("output").hidden = true;
+    $("placeholder").hidden = false;
+    $("list").innerHTML = "";
+    showMessage("Waiting for input");
+  }
+
+  async function readJson(response) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Server error " + response.status);
+    return data;
+  }
+
+  // ---------- Tabs ----------
+  document.querySelectorAll(".tab").forEach((tab) => tab.onclick = () => {
+    mode = tab.dataset.mode;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    document.querySelectorAll(".controls").forEach((c) => c.classList.toggle("on", c.id === mode));
+    reset();
+  });
+
+  // ---------- Image upload ----------
+  $("file").onchange = () => {
+    const file = $("file").files[0];
+    $("file").value = "";
+    if (!file) return;
+    reset();
+    const mine = session;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      showMessage("Checking...");
+      try {
+        const response = await fetch("/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: reader.result.split(",")[1] }),
+        });
+        const data = await readJson(response);
+        if (mine !== session) return;
+        showResult(data);
+        showImage("data:image/jpeg;base64," + data.annotated);
+      } catch (error) {
+        if (mine === session) showMessage(error.message);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // ---------- Webcam ----------
+  $("camBtn").onclick = async () => {
+    if (camStream) { reset(); return; }
+    reset();
+    const mine = session;
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({ video: true });
+      if (mine !== session) { media.getTracks().forEach((t) => t.stop()); return; }
+      camStream = media;
+      $("video").srcObject = media;
+      await $("video").play();
+      $("camBtn").textContent = "Stop camera";
+      showMessage("Starting...");
+      sendFrame(mine, true);
+    } catch (error) {
+      showMessage("Could not open the camera: " + error.message);
+    }
+  };
+
+  async function sendFrame(mine, first) {
+    if (mine !== session) return;
+    const video = $("video"), canvas = $("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+
+    const form = new FormData();
+    form.append("image", blob, "frame.jpg");
+    form.append("reset", first ? "1" : "0");
+    try {
+      const data = await readJson(await fetch("/api/webcam", { method: "POST", body: form }));
+      if (mine !== session) return;
+      showResult(data);
+      showImage("data:image/jpeg;base64," + data.annotated);
+      setTimeout(() => sendFrame(mine, false), 150);
+    } catch (error) {
+      if (mine !== session) return;
+      reset();
+      showMessage(error.message);
+    }
+  }
+
+  function stopCamera() {
+    if (!camStream) return;
+    camStream.getTracks().forEach((t) => t.stop());
+    camStream = null;
+    $("camBtn").textContent = "Start camera";
+  }
+
+  // ---------- RTSP stream ----------
+  $("streamBtn").onclick = async () => {
+    if (pollTimer) { reset(); return; }
+    const url = $("url").value.trim();
+    if (!url) { showMessage("Enter a stream URL first"); return; }
+    reset();
+    try {
+      await readJson(await fetch("/api/stream/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      }));
+    } catch (error) {
+      showMessage(error.message);
+      return;
+    }
+    showMessage("Connecting...");
+    showImage("/api/stream/feed?t=" + Date.now());
+    $("streamBtn").textContent = "Disconnect";
+    pollTimer = setInterval(pollStream, 400);
+  };
+
+  async function pollStream() {
+    const mine = session;
+    const data = await (await fetch("/api/stream/status")).json();
+    if (mine !== session) return;
+    if (!data.running) {
+      reset();
+      showMessage(data.error || "Stream stopped");
+    } else if (data.connected) {
+      showResult(data);
+    }
+  }
+
+  function stopStream() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+    $("streamBtn").textContent = "Connect";
+    fetch("/api/stream/stop", { method: "POST" });
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (pollTimer) navigator.sendBeacon("/api/stream/stop");
+  });
+</script>
+</body>
+</html>
