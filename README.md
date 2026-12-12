@@ -20,6 +20,8 @@ images, a webcam or RTSP/IP-camera streams, raises an alarm in the browser, and 
 - **Runtime settings:** confidence and IoU thresholds, detection FPS, cooldowns and reconnect behaviour can be
   changed in the UI and apply to running cameras immediately.
 
+![Image detection](docs/image_detection.png)
+
 ![Incident history](docs/incident_history.png)
 
 ## Model
@@ -62,7 +64,7 @@ More plots: [training curves](docs/training_curves.png).
                               (browser plays sound)    (Excel row + evidence image)
 ```
 
-The detection logic lives in `detector/` and does not depend on Streamlit, so it can be tested on its own.
+The detection logic lives in `detector/` and does not depend on Streamlit.
 `frontend/` is only the UI: Streamlit pages that call into one shared `Engine` object.
 
 ## Project structure
@@ -81,7 +83,6 @@ frontend/
   components/           sidebar, alert banner / alarm sound, live camera view, metric cards
 research/trials.ipynb   training and evaluation notebook
 prepare_data.py         builds data.yaml (D-Fire, optionally FASDD)
-tests/                  unit tests
 ```
 
 ## Getting started
@@ -111,16 +112,6 @@ Browsers only play audio after you have clicked on the page once.
 3. Run `research/trials.ipynb` on a machine with an NVIDIA GPU. It trains, evaluates on the test split and
    copies the best weights to `model/best.pt`.
 4. Press "Reload model" on the Settings page, or restart the app.
-
-## Tests
-
-```bash
-pip install -r requirements-dev.txt
-pytest
-```
-
-The tests cover incident de-duplication, alarm cooldown, settings persistence, the frame-confirmation filter,
-evidence-path safety and the camera worker (using a generated video file and a stubbed detector).
 
 ## Limitations
 
