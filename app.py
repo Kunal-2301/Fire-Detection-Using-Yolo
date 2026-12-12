@@ -1,44 +1,20 @@
-from flask import Flask, request, jsonify, render_template
+import streamlit as st
 
-from app.live import live
-from app.predict import PredictionPipeline, to_jpeg
-from app.utils import decodeImage, encodeImage
+from frontend.components.sidebar import render_sidebar
+from frontend.views import dashboard, image_detection, incident_history, rtsp_camera, settings, webcam_detection
 
-app = Flask(__name__)
-app.register_blueprint(live)
+st.set_page_config(page_title="Early Fire Detection", page_icon=":material/local_fire_department:", layout="wide")
 
+# The page modules live in views/ because Streamlit treats a folder named pages/ specially.
+pages = [
+    st.Page(dashboard.render, title="Dashboard", icon=":material/dashboard:", url_path="dashboard", default=True),
+    st.Page(image_detection.render, title="Image Detection", icon=":material/image:", url_path="image-detection"),
+    st.Page(webcam_detection.render, title="Webcam Detection", icon=":material/videocam:", url_path="webcam"),
+    st.Page(rtsp_camera.render, title="RTSP Camera", icon=":material/cell_tower:", url_path="rtsp-camera"),
+    st.Page(incident_history.render, title="Incident History", icon=":material/history:", url_path="incidents"),
+    st.Page(settings.render, title="Settings", icon=":material/settings:", url_path="settings"),
+]
 
-class ClientApp:
-    def __init__(self):
-        self.filename = "inputImage.jpg"
-        self.detector = PredictionPipeline(self.filename)
-
-
-clApp = ClientApp()
-
-
-@app.route("/", methods=['GET'])
-def home():
-    return render_template('index.html')
-
-
-@app.route("/predict", methods=['POST'])
-def predictRoute():
-    try:
-        image = request.json['image']
-        decodeImage(image, clApp.filename)
-        status, detections, annotated = clApp.detector.predict()
-    except FileNotFoundError as e:  # model not trained yet
-        return jsonify({"error": str(e)}), 503
-    except (KeyError, TypeError, ValueError) as e:  # bad request
-        return jsonify({"error": f"Invalid image: {e}"}), 400
-
-    return jsonify({"status": status,
-                    "detections": detections,
-                    "annotated": encodeImage(to_jpeg(annotated))})
-
-
-if __name__ == "__main__":
-    # Only this computer can open the app.
-    # Use host='0.0.0.0' to allow other devices on your network (there is no login).
-    app.run(host='127.0.0.1', port=8080)
+page = st.navigation(pages)
+render_sidebar()
+page.run()

@@ -1,10 +1,6 @@
-"""
-Creates data.yaml, which tells YOLO where the images are.
+"""Build data.yaml for YOLO training from D-Fire, optionally adding FASDD_CV.
 
-D-Fire only:
     python prepare_data.py --dfire datasets/dfire
-
-D-Fire + FASDD_CV (bigger):
     python prepare_data.py --dfire datasets/dfire --fasdd datasets/fasdd
 """
 import argparse
@@ -16,7 +12,7 @@ CLASSES = ["smoke", "fire"]  # D-Fire order: 0 = smoke, 1 = fire
 
 
 def find_folder(root, needed):
-    """Find the folder that contains `needed` (unzipping can add extra levels)."""
+    """Find the folder that contains `needed`; unzipping can add extra levels."""
     for folder in [root, *sorted(p for p in root.rglob("*") if p.is_dir())]:
         if (folder / needed).is_dir():
             return folder
@@ -31,18 +27,14 @@ def class_id(name):
 
 
 def convert_fasdd(root, split):
-    """
-    FASDD comes with COCO (json) labels and its class numbers may differ from
-    D-Fire. Write YOLO (txt) labels, matching the classes by NAME.
-    """
+    """Convert FASDD's COCO labels to YOLO txt files, matching classes by name."""
     data = json.loads((root / "annotations" / f"{split}.json").read_text())
     ids = {c["id"]: class_id(c["name"]) for c in data["categories"]}
-    print(f"FASDD {split} classes:",
-          {c["name"]: CLASSES[ids[c["id"]]] for c in data["categories"]})
+    print(f"FASDD {split} classes:", {c["name"]: CLASSES[ids[c["id"]]] for c in data["categories"]})
 
     boxes = defaultdict(list)
-    for a in data["annotations"]:
-        boxes[a["image_id"]].append(a)
+    for annotation in data["annotations"]:
+        boxes[annotation["image_id"]].append(annotation)
 
     label_dir = root / "labels" / split
     label_dir.mkdir(parents=True, exist_ok=True)
@@ -54,16 +46,16 @@ def convert_fasdd(root, split):
             continue
         w, h = image["width"], image["height"]
         lines = []
-        for a in boxes[image["id"]]:
-            x, y, bw, bh = a["bbox"]  # top-left corner + size, in pixels
-            # clip to the image, then convert to center + size, from 0 to 1
+        for annotation in boxes[image["id"]]:
+            x, y, bw, bh = annotation["bbox"]  # COCO: top-left corner and size in pixels
             x1, y1 = max(x, 0), max(y, 0)
             x2, y2 = min(x + bw, w), min(y + bh, h)
             if x2 <= x1 or y2 <= y1:
                 continue
-            lines.append(f"{ids[a['category_id']]} {(x1 + x2) / 2 / w:.6f} "
+            # YOLO: normalised centre and size
+            lines.append(f"{ids[annotation['category_id']]} {(x1 + x2) / 2 / w:.6f} "
                          f"{(y1 + y2) / 2 / h:.6f} {(x2 - x1) / w:.6f} {(y2 - y1) / h:.6f}")
-        # an empty file means "no fire or smoke here", which is useful too
+        # an empty label file marks a background image
         (label_dir / Path(name).with_suffix(".txt")).write_text("\n".join(lines))
 
     total = len(data["images"])
@@ -73,9 +65,9 @@ def convert_fasdd(root, split):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dfire", required=True, help="unzipped D-Fire folder")
-    parser.add_argument("--fasdd", help="unzipped FASDD_CV COCO folder (optional)")
+    parser.add_argument("--fasdd", help="unzipped FASDD_CV (COCO) folder, optional")
     args = parser.parse_args()
 
     dfire = find_folder(Path(args.dfire).resolve(), "train/images")
@@ -86,7 +78,7 @@ def main():
         convert_fasdd(fasdd, "train")
         train.append(fasdd / "images" / "train")
 
-    # Validation and test stay D-Fire only, so you can compare both setups fairly
+    # val and test stay D-Fire only, so runs with and without FASDD can be compared
     lines = ["train:", *[f"  - '{p.as_posix()}'" for p in train],
              f"val: '{(dfire / 'val' / 'images').as_posix()}'",
              f"test: '{(dfire / 'test' / 'images').as_posix()}'",

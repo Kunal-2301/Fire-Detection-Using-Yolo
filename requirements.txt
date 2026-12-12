@@ -1,4 +1,7 @@
-ultralytics>=8.4
-flask
+ultralytics>=8.3
+opencv-python>=4.9
 numpy
-opencv-python
+pandas
+openpyxl
+streamlit>=1.50
+python-dotenv
